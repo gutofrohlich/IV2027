@@ -1,0 +1,12 @@
+*.aux
+*.log
+*.bbl
+*.blg
+*.fls
+*.fdb_latexmk
+*.out
+*.glo
+*.ist
+*.acn
+*.synctex.gz
+paper.pdf

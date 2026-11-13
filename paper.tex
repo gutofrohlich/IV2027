@@ -1,0 +1,257 @@
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+%% Target: IEEE Intelligent Vehicles Symposium 2027 (IV 2027), Perth, June 15-18, 2027.
+
+%% Problem: In zonal in-vehicle networks where 10BASE-T1S multidrop segments replace CAN at the edge, a safety-relevant control exchange between nodes on two different T1S buses crosses two PLCA segments and the TSN backbone; PLCA grants one transmit opportunity (TO) per node per cycle regardless of frame priority and its cycle length floats with traffic, so even when releases, gates and zone clocks are synchronized by TSN, the moment at which a frame meets its TO on each segment is random, and the resulting jitter consumes a large share of the 1 ms budget proposed for safety-relevant control in IEEE P802.1DG contributions.
+
+%% Context and scope: (i) two 6-node 10BASE-T1S PLCA segments whose coordinators are ports of two different zonal switches of a three-zone TSN backbone carrying the full P1 automotive catalog; (ii) PCP 7, 64-byte powertrain and electric-vehicle control flows (one-way and request/response, nominal and 1 ms stress load); (iii) the only non-standard element is the BEACON timing of the coordinator, which lives in the zonal switch -- follower PHYs, frame formats, IEEE 802.1Qbv and IEEE 802.1AS stay standard; (iv) gPTP runs between zones only, and time inside each segment is the coordinator's; (v) evidence by simulation (OMNeT++/INET, 10 seeds x 30 s) parameterized with processing and synchronization figures measured on the lab's vehicle and bench hardware -- not an analytic bound and not yet a hardware implementation of the mechanism.
+
+%% Envisioned solution: Time-Anchored PLCA (TA-PLCA): each T1S coordinator holds its BEACON until the next anchor instant of a period T_A that divides the 1 ms control cycle, measured on the gPTP-synchronized clock of its zonal switch, so both segments start their PLCA cycles at known instants of a common time base and every node's TO falls at a predictable offset; PCP 7 sources are then released just ahead of their own TO, the destination coordinator's anchor is phased so that its TO follows the frame's backbone transit, and the existing 802.1Qbv gate on the coordinator keeps lower-priority traffic out of that TO.
+
+%% Hypothesis: In a zonal TSN network with two 10BASE-T1S PLCA buses, anchoring each coordinator's BEACON to gPTP time and releasing PCP 7 traffic at offsets derived from the resulting TO positions removes the PLCA-phase jitter that remains after gPTP-synchronized TSN scheduling, so that cross-bus control flows reach a delay variation no larger than that of the ideal-clock schedule and a maximum round-trip time that, with the processing time measured on a real-time zonal gateway, stays below the 1 ms safety-relevant control reference, at a T1S bandwidth cost bounded by the anchoring idle time.
+
+%% SotA
+% Paper 1: Nascimento, Bondorf and Campelo, "Modeling and Analysis of Time-Aware Shaper on Half-Duplex Ethernet PLCA Multidrop," IEEE Trans. Communications 71(4):2216-2229, 2023 -- network-calculus bounds for TAS over PLCA on one segment; observes that TAS and PLCA are cyclic but not synchronized, which is exactly what TA-PLCA changes.
+% Paper 2: Min and Park, "Performance Enhancement of In-Vehicle 10BASE-T1S Ethernet Using Node Prioritization and Packet Segmentation," IEEE Access 10, 2022 -- modifies PLCA ordering and segments packets for powertrain/safety latency; changes all nodes, whereas TA-PLCA changes only the coordinator.
+% Paper 3: Cerruto, Leonardi, Lo Bello and Patti, "Performance Assessment of Ethernet 10BASE-T1S Networks in Automotive Applications," IEEE VTC2025-Spring -- simulative T1S/PLCA assessment in a zonal scenario, tuning PLCA for critical nodes (abstract verified only).
+% Paper 4: Craciunas, Serna Oliver, Chmelik and Steiner, "Scheduling Real-Time Communication in IEEE 802.1Qbv Time Sensitive Networks," RTNS 2016 -- offset/gate scheduling for full-duplex TSN, the scheduling model TA-PLCA extends to the PLCA edge.
+% Paper 5: Zhao, Pop and Craciunas, "Worst-Case Latency Analysis for IEEE 802.1Qbv TSN Using Network Calculus," IEEE Access 6, 2018.
+% Paper 6: Ashjaei et al., "Time-Sensitive Networking in automotive embedded systems: State of the art and research opportunities," JSA 117, 2021.
+% Paper 7: Lo Bello and Steiner, "A Perspective on IEEE Time-Sensitive Networking for Industrial Communication and Automation Systems," Proc. IEEE 107(6), 2019.
+% Standards/WG: IEEE 802.3cg-2019 Clause 148; IEEE 802.1Q (Qbv); IEEE 802.1AS; P802.1DG contributions by Chen & Zhang (2019) and Gopal (2021) for the 1 ms reference; Janker (2021) on T1S time from the relay; Jochim & Kim (2025) CFI on PLCA latency and variability.
+
+%% Validation strategy: experimental, by simulation in the lab's OMNeT++ 6.4 / INET 4.7 zonal IVN model, with TA-PLCA implemented as a coordinator variant of INET's EthernetPlca (Jean's PrioPlca code base) driven by the zonal switch's gPTP-synchronized clock, and with ECU processing and synchronization parameters taken from measurements on the AutoX hardware.
+
+% Implementation path: TA-PLCA coordinator (BEACON deferred to the next anchor t_k = k*T_A on the zonal-switch clock; if a cycle overruns an anchor, the BEACON goes at the following one); TO-aware offset assignment (D2) computed from the TO table; same segments, catalog, TAS gate and C4 gPTP hierarchy as the existing campaign; server processing time added to request/response flows from hardware measurements (4.0 us P99 for the SCHED_FIFO gateway on Raspberry Pi 5; 403 us P99 for the non-real-time notification path on the vehicle).
+
+% Baselines/ablations: (B1) random phases; (B2) synchronized releases + 400 us TAS gate + gPTP (best result so far); (B3) same with ideal clocks (reference); (T1) TA-PLCA + TO-aware offsets + gPTP; (T2) T1 without the TAS gate (is the gate still needed?); (S1) anchor period T_A in {250, 500, 1000} us; (S2) gPTP sensitivity (Sync 31.25 ms, +/-10 and +/-100 ppm) and injected coordinator time error; (S3) processing time {0, 4, 403} us; (G) electric-vehicle scenario; (H) same-switch topology.
+
+% Metrics: per flow over 10 seeds x 30 s: max, p99 and mean one-way latency or RTT; delay variation (max - min); standard deviation; inter-arrival jitter; samples above 1 ms; losses (incl. PCP 3 window); T1S idle time introduced by anchoring and anchor overruns per second; slack = 1 ms - (max RTT + processing); EV skew between redundant torque copies.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage[utf8]{inputenc}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithmic}
+% \usepackage{algpseudocode}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{cite}
+\usepackage[acronym,nonumberlist]{glossaries}
+%\glsdisablehyper
+\usepackage{multirow}
+\usepackage{booktabs}
+\usepackage{mathtools}
+\usepackage{comment}
+\usepackage{hyperref}
+%\usepackage[]{nohyperref}
+\usepackage{url}
+
+% Use your beautiful glossary \gls{TERM}, eventually with \acrfull{TERM} and \acrshort{TERM}, but mostly automatically with \gls{TERM}.
+\input{acronyms}
+
+\newcommand{\todo}[1]{{\color{red}{#1}}}
+\newcommand{\replaced}[1]{{\color{blue}{#1}}}
+
+% Draw your diagrams using sans serif fonts at 10 pt and import them using the \fig{} and \wfig{} macros below, preferably without scaling them (plan them to fit the area; that's why we use 10pt fonts).
+\newcommand{\fig}[4][htbp]{
+  \begin{figure}[#1]
+    {\centering{\includegraphics[#2]{fig/#3}}\par}
+    \caption{#4}\label{fig:#3}
+  \end{figure}
+}
+
+\newcommand{\wfig}[4][htbp]{
+  \begin{figure*}[#1]
+    {\centering{\includegraphics[#2]{fig/#3}}\par}
+    \caption{#4}\label{fig:#3}
+  \end{figure*}
+}
+
+% Write your beautiful paper using references from the library. Never, never refer to something that you didn't actually read, understood and summarized. 
+
+\newcommand{\us}{\,\textmu s}
+
+% Placeholder for figures that will come from the TA-PLCA campaign
+\newcommand{\pfig}[2]{
+  \begin{figure}[htbp]
+    \centering\fbox{\parbox[c][3cm][c]{0.9\columnwidth}{\centering\todo{Planned figure: #2}}}
+    \caption{#2}\label{fig:#1}
+  \end{figure}
+}
+
+\begin{document}
+
+\title{Time-Anchored PLCA: Aligning 10BASE-T1S Cycles with gPTP for Cross-Bus Control in Zonal In-Vehicle Networks}
+
+\author{\IEEEauthorblockN{Jean Carlos Macedo, Jonatan Hartmann, Antônio Augusto Fröhlich}
+  \IEEEauthorblockA{\textit{Software/Hardware Integration Lab} \\
+    \textit{Federal University of Santa Catarina}\\
+    Florianópolis, Brazil \\
+    \todo{\{xxx,yyy\}}@lisha.ufsc.br, guto@lisha.ufsc.br}
+}
+
+\maketitle
+
+\begin{abstract}
+% To be written once the TA-PLCA campaign is in: context (T1S at the zonal edge), "however" (PLCA phase survives TSN scheduling and gPTP), "in this paper" (TA-PLCA, coordinator-only), setting (zonal TSN model + hardware-measured parameters), one number (delay variation / max RTT with TA-PLCA vs. 848 us with gPTP scheduling).
+\todo{Abstract to be written after the TA-PLCA results.}
+\end{abstract}
+
+\begin{IEEEkeywords}
+In-Vehicle Networks, Zonal Architecture, 10BASE-T1S, PLCA, Time-Sensitive Networking, gPTP, Time-Aware Shaper.
+\end{IEEEkeywords}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Introduction}\label{sec:intro}
+
+% Problem
+Zonal in-vehicle architectures extend Ethernet to sensors and actuators through 10BASE-T1S multidrop segments~\cite{ieee8023cg}, but \gls{PLCA} grants each node one \gls{TO} per cycle regardless of priority and lets the cycle length float with traffic, so a control frame that crosses two segments meets two TOs at random instants that no TSN mechanism of the backbone controls~\cite{nascimento2023tcom,jochim2025cfi}.
+
+% Scope
+We consider \gls{PCP}~7 control flows between two 6-node PLCA segments behind different zonal switches of a three-zone TSN backbone that carries a full automotive traffic catalog, with gPTP between zones, IEEE~802.1Qbv at the coordinators, the 1\,ms reference proposed for safety-relevant control~\cite{chen2019dg,gopal2021dg}, and a change confined to the BEACON timing of the coordinator.
+
+% Solution (aka hypothesis)
+We propose \gls{TAPLCA}, in which each coordinator anchors its BEACON to the gPTP time of its zonal switch so that TOs fall at known instants on both segments, and we show that releasing control traffic at offsets derived from those TO positions removes the PLCA-phase jitter that synchronized TSN scheduling leaves, keeping cross-bus round trips, including measured ECU processing time, below 1\,ms.
+
+% Contributions (aka main results)
+Our contributions are: (i) a characterization showing that, across two PLCA segments, synchronized releases with a coordinator gate and gPTP lower the worst cross-bus RTT from 1208 to 848\us{} but leave a jitter that is insensitive to gPTP quality and hop count and is therefore caused by the PLCA cycle phase; (ii) TA-PLCA, a coordinator-only BEACON anchoring scheme compatible with standard follower PHYs, with a TO-aware offset assignment for cross-bus request/response flows; (iii) an evaluation of TA-PLCA against synchronized TSN scheduling in powertrain and electric-vehicle scenarios, including its bandwidth cost \todo{(numbers pending)}; and (iv) a timing budget that uses processing and synchronization figures measured on our vehicle and bench hardware to show which ECU software configurations fit in the slack TA-PLCA leaves.
+
+% Paper organization
+Section~\ref{sec:related} reviews related work, Section~\ref{sec:model} presents the system model and the hardware-measured parameters, Section~\ref{sec:proposal} describes TA-PLCA, Section~\ref{sec:results} evaluates it, and Section~\ref{sec:conclusion} concludes.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Related Works}\label{sec:related}
+
+% Introductory overview of existing solutions
+Work on deterministic in-vehicle Ethernet either schedules and analyses full-duplex switched TSN, analyses or modifies PLCA on a single multidrop segment, or standardizes time synchronization and latency targets for T1S, and none of it synchronizes the PLCA cycle itself with the TSN time base.
+
+% Existing contributions (one sentence for each key reference)
+Lo~Bello and Steiner~\cite{lobello2019tsn} and Ashjaei et al.~\cite{ashjaei2021tsn} survey TSN for industrial and automotive systems and identify IEEE~802.1Qbv scheduling over IEEE~802.1AS time as the basis for time-triggered traffic on switched Ethernet.
+
+Craciunas et al.~\cite{craciunas2016rtns} compute offset and gate schedules for multi-hop full-duplex 802.1Qbv networks, and Zhao et al.~\cite{zhao2018access} bound their worst-case latency with network calculus, both assuming a frame accesses the link as soon as its gate opens.
+
+Nascimento et al.~\cite{nascimento2023tcom} extend that analysis to TAS over PLCA on one multidrop segment and note that the two mechanisms are cyclic but unsynchronized, so a scheduled frame may miss its TO in the current PLCA cycle.
+
+Min and Park~\cite{min2022access} reduce PLCA latency for powertrain and safety traffic by reordering node access and segmenting packets, which requires changing every node on the segment.
+
+Cerruto et al.~\cite{cerruto2025vtc} assess 10BASE-T1S with PLCA in a zonal automotive scenario by simulation and tune PLCA to favour the nodes with the most time-critical flows \todo{(confirm single segment / no backbone)}.
+
+On the standards side, P802.1DG contributions place safety-relevant control below 1\,ms~\cite{chen2019dg,gopal2021dg} and let a T1S sub-network take its gPTP time from the relay that connects it to the backbone~\cite{janker2021dg}, while a 2025 call for interest states that PLCA latency and its variability are still too large for control loops~\cite{jochim2025cfi}.
+
+% Section wrap up pointing out to the contributions of the paper being written
+Unlike single-segment analyses and all-node PLCA modifications, this paper changes only the coordinator to put the PLCA cycle on the gPTP time base, and evaluates the effect on a control path that crosses two segments and a TSN backbone under realistic traffic, drifting clocks and hardware-measured processing times.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{System Model}\label{sec:model}
+
+% General architectural overview
+The network is a three-zone architecture in which a high-performance computer, a central switch and zonal switches Z1--Z3 form a TSN backbone of 100\,Mb/s and 1\,Gb/s point-to-point links, and Z1 and Z3 each attach one 10\,Mb/s PLCA segment on the port formerly used by the window node (Fig.~\ref{fig:dual_t1s_scenario}).
+
+\fig{width=\columnwidth}{dual_t1s_scenario}{Dual 10BASE-T1S scenario: bus A (engine, Z1) and bus B (transmission, Z3), with the zonal-switch ports as PLCA coordinators. \todo{Redraw at 10\,pt sans-serif and mark the anchored BEACONs.}}
+
+% Key elements, relationships and interactions
+Each segment has six PLCA nodes (the zonal-switch port as coordinator with ID~0, the window node and four ECUs or sensors), each node sends at most one frame per TO, and the coordinator forwards every frame arriving from the backbone through its single TO per cycle.
+
+Traffic comprises the original catalog plus PCP~7, 64-byte powertrain flows (two cross-bus request/response exchanges, two cross-bus one-way messages and six local loops) with SAE~J1939 periods~\cite{sae_j1939} at nominal load and 1\,ms requests under stress, and an electric-vehicle variant with a 1\,ms torque command and a redundant copy.
+
+Zonal switches are synchronized by gPTP~\cite{ieee8021as} along the backbone, T1S nodes take time from their coordinator as proposed for T1S sub-networks~\cite{janker2021dg}, and ECU clocks drift by up to $\pm$50\,ppm.
+
+The timing parameters of the end systems come from measurements on our vehicle and bench hardware~\cite{autox_wiki}: a real-time CAN/10BASE-T1S gateway on Raspberry~Pi~5 (SCHED\_FIFO, isolated core, locked memory) processes a frame in 2.9\us{} on average and 4.0\us{} at P99, whereas the non-real-time notification path of the vehicle's middleware reaches 403\us{} at P99 over about 349\,000 samples.
+
+Hardware-timestamped PTP between Raspberry~Pi~5 nodes holds offsets below 50\,ns and the SJA1105 TSN switch of the vehicle runs an 802.1Qbv schedule with a 300\us{} PCP~7 window, whereas software-only synchronization on the vehicle's Jetson ECU stays at 200--500\us{}, the same order as the free-running case we use as a negative baseline~\cite{autox_wiki}.
+
+% If applicable, a threat model.
+% Not applicable: no security claims are made.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Time-Anchored PLCA}\label{sec:proposal}
+
+% System architecture
+TA-PLCA modifies only the PLCA coordinator inside each zonal switch, which already holds a gPTP-synchronized clock, and leaves follower PHYs, the backbone, the catalog and the 802.1Qbv configuration unchanged.
+
+% Key elements, relationships and interactions
+At the end of each PLCA cycle the coordinator defers its BEACON to the next anchor $t_k = \phi_s + k\,T_A$ of its segment $s$, so followers see a standard but idle-padded cycle, the TO of node $i$ starts at $t_k + \delta_i$ with $\delta_i$ bounded by the frames of nodes $0..i-1$, and the destination coordinator's TO can be phased to follow the backbone transit of a cross-bus frame.
+
+Standard followers tolerate the deferral because they keep counting empty TOs while waiting for a BEACON and leave PLCA mode only after a timeout of about 13\,ms~\cite{microchip_lan865x}, two orders of magnitude above the anchor periods considered \todo{(confirm against the normative timers of Clause~148~\cite{ieee8023cg})}.
+
+% Algorithms
+Given $T_A$ dividing the 1\,ms control cycle, the offset assignment releases each PCP~7 source a guard time before its own TO, chooses the anchor phase $\phi_B-\phi_A$ so that a frame from segment A reaches coordinator B just before B's TO, serves the response direction with the next anchor of A, and sends a BEACON whose cycle overruns an anchor at the following anchor \todo{(write as Algorithm~1; this merges D1 and D2)}.
+
+% Most meaningful implementation elements
+TA-PLCA is implemented as a coordinator variant of INET's EthernetPlca~\cite{inet_t1s,prioplca_repo} that reads the zonal switch's OscillatorBasedClock corrected by gPTP before issuing the BEACON, and request/response servers add the processing time measured on hardware~\cite{autox_wiki} instead of the zero time of the earlier campaign.
+
+% Validation Strategy
+We compare TA-PLCA with random phases and with synchronized releases plus a 400\us{} coordinator gate under ideal clocks, gPTP and free-running clocks, sweep $T_A$, gPTP parameters, coordinator time error and processing time, and repeat the evaluation in the electric-vehicle and same-switch variants, always over 10 seeds $\times$ 30\,s.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Experimental Evaluation}\label{sec:results}
+
+% Experiment setup
+All runs use OMNeT++~6.4 and INET~4.7 with 1\,s warm-up and 30\,s of measurement over seeds 1001--1010 ($3\times10^4$ to $3\times10^5$ samples per flow), and the PLCA integration was checked by confirming that one T1S segment per zone leaves all non-T1S flows unchanged and adds 48--52\us{} to the radar flow.
+
+% Considered/modeled scenarios
+Scenarios are the powertrain buses at nominal and stress load, the electric-vehicle variant and both buses on one zonal switch, each under the baselines (random; synchronized + gate with ideal, gPTP and free-running clocks) and TA-PLCA.
+
+% Implementation or simulation details
+Clocks drift uniformly within $\pm$50\,ppm, gPTP follows the catalog hierarchy (HPC grandmaster, Sync 125\,ms, Pdelay 1\,s), $T_A \in \{250, 500, 1000\}$\us{}, and processing times are 0, 4 and 403\us{} after the hardware measurements.
+
+% Results (plottings)
+As motivation, random phases produce a 190--930\us{} cross-bus delay variation and a 1208\us{} stress RTT with 2018 samples above 1\,ms, and synchronized releases with a 400\us{} gate cut that variation 2--5$\times$ with ideal clocks (Figs.~\ref{fig:fig8_cross_bus_jitter} and~\ref{fig:fig11_final_30s}).
+
+\fig{width=\columnwidth}{fig8_cross_bus_jitter}{Cross-bus delay variation with random phases.}
+\wfig{width=\textwidth}{fig11_final_30s}{Random phases versus synchronized releases with a 400\us{} coordinator gate, ideal clocks (10 seeds $\times$ 30\,s).}
+
+With real clocks the same schedule needs gPTP, which bounds every cross-bus flow at 848\us{}, whereas free-running zones are worse than no schedule and lose 219\,427 window frames, and varying Sync interval or drift moves the standard deviation by less than 3\us{}, isolating the PLCA phase as the residual (Figs.~\ref{fig:fig12_real_clocks} and~\ref{fig:fig13_gptp_sensitivity_ev}).
+
+\fig{width=\columnwidth}{fig12_real_clocks}{Synchronized schedule with ideal clocks, gPTP and free-running clocks.}
+\wfig{width=\textwidth}{fig13_gptp_sensitivity_ev}{gPTP sensitivity (left) and electric-vehicle scenario (right) for the synchronized schedule.}
+
+TA-PLCA with TO-aware offsets is expected to bring the delay variation of cross-bus flows under gPTP to the ideal-clock level or below and to lower the maximum RTT from 848\us{} \todo{(result pending; Fig.~\ref{fig:taplca_main})}.
+
+\pfig{taplca_main}{Cross-bus delay variation and max RTT: random, synchronized + gate (gPTP), TA-PLCA (gPTP), ideal-clock reference.}
+
+The anchor-period sweep quantifies the cost of TA-PLCA as T1S idle time, anchor overruns and window-traffic losses against the jitter reduction for each $T_A$ \todo{(result pending; Fig.~\ref{fig:taplca_cost})}.
+
+\pfig{taplca_cost}{Idle time, overruns and window losses versus anchor period $T_A$.}
+
+The time-error sweep shows how much coordinator time error TA-PLCA tolerates before its gain over synchronized scheduling disappears, and the electric-vehicle case shows whether TO-aware offsets remove the late-in-cycle penalty (EV03 RTT 966\us{}) seen with hand-picked offsets \todo{(results pending)}.
+
+The timing budget adds the hardware-measured processing times to the maximum RTT of each configuration, showing that a 4\us{} real-time gateway fits in the slack of every scheduled configuration, whereas the 403\us{} P99 of a non-real-time middleware path would exceed 1\,ms on top of the 848\us{} of gPTP scheduling \todo{(and possibly fit with TA-PLCA)}.
+
+% Results discussion and qualitative comparisons with the related works
+These results turn the observation of Nascimento et al.~\cite{nascimento2023tcom} that TAS and PLCA cycles are unsynchronized into a remedy that needs no change to followers, unlike all-node PLCA modifications~\cite{min2022access}, and show that the remaining budget is set by ECU software rather than by the network once the PLCA cycle joins the gPTP time base.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section{Conclusions}\label{sec:conclusion}
+
+% Recap of problem, scope and proposed solution
+We addressed PCP~7 control traffic that crosses two 10BASE-T1S PLCA segments of a zonal TSN in-vehicle network and proposed TA-PLCA, a coordinator-only scheme that anchors the PLCA BEACON to gPTP time so that TSN offsets can target known TOs.
+
+% Limitations of the current work
+The evaluation is simulated and statistical rather than an analytic bound, time inside each segment is the coordinator's, TA-PLCA has not yet been implemented in a PHY, and only processing and synchronization parameters come from hardware.
+
+% Highlights from the experimental results section
+Synchronized TSN scheduling with gPTP already lowered the worst cross-bus RTT from 1208 to 848\us{}, and TA-PLCA \todo{(headline result pending)}.
+
+% Wrap up sentence
+Putting the PLCA cycle on the gPTP time base extends time-triggered operation from the TSN backbone to the multidrop edge, which is what cross-zone control loops in Ethernet-only vehicles require.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\section*{Acknowledgments}
+
+% This work was partially funded by Fundação de Apoio da UFMG (Fundep), through Linha VI – Conectividade Veicular, a prioritary program from Mover (Mobilidade Verde e Inovação), project XXX.
+\todo{Funding: confirm whether this work falls under a Linha VI/MOVER project.}
+
+% AI usage declaration
+\todo{AI usage declaration.}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\bibliographystyle{IEEEtran}
+
+\bibliography{references}
+
+\end{document}
