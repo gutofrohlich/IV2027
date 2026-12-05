@@ -2,6 +2,15 @@
 
 Sources: Jean's experiment page (12/11/2026), `t1s_dualbus_results.md` (branch `t1s-dualbus`) and the AutoX wiki page (Sections 1.3, 4.3 and 5). Every number in `paper.tex` comes from one of these, or is marked `\todo` / "pending".
 
+## v8 (2026-11-18): slow server with a sized reply cycle
+- The v7 \todo is resolved: with R = 553 us (403 us middleware), TA-PLCA is deterministic again, RTT 840.41 / 843.41 us (variation <= 0.14 us, 10 seeds x 30 s), 157 us of slack below 1 ms, BEACON hold 17 % on Z1. Timing-budget paragraph, abstract and conclusions updated. Planner change: no grid anchor and window gate closed between a delivery and its reply cycle (no-op for R = 150 us).
+
+## v7 (2026-11-18): TA-PLCA v2 campaign on the lab server
+- Results paragraphs of Section V now use the event-anchor (v2) campaign (10 seeds x 30 s): load sweep with the event planner (fig17 regenerated: variation 0.11-0.12 us at every load, window loss 0/0/8/70 %), heavier buses, clock quality, coordinator time error (v2 tolerates less than +/-5 us, the uniform grid +/-10 us), same switch (550/806 us) and no-gate ablation. fig15/fig16 regenerated from the same runs (numbers unchanged).
+- New \todo in the timing budget: with the 403 us middleware the RTT is bounded (910-964 us) but not constant; a plan with R >= 553 us would make it constant (run it, or state as future work).
+- Limitations: added the time-error requirement of event anchors.
+- Not compiled locally (no LaTeX on the server); compile in Overleaf.
+
 ## 1. What changed from v1
 - The paper is now a **solution paper about D1**. The proposal is Time-Anchored PLCA (TA-PLCA): the coordinator holds the BEACON until the next gPTP-anchored instant, and the PCP 7 release offsets target the resulting TO positions. D2 (per-flow offsets) is folded into the algorithm. The earlier results become the motivation and the baselines.
 - **Hardware numbers are used as model parameters and budget terms, not as validation of the PLCA results.** The AutoX hardware has no dual-T1S or PLCA-coordinator setup, so it cannot confirm the simulated PLCA timing. What it gives us:
